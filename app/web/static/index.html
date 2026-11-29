@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0b0f1a" />
+<title>داشبورد دعوت</title>
+<meta name="description" content="داشبورد لینک دعوت اختصاصی، آمار و جدول برترین‌های ربات تلگرام" />
+<style>
+  /* Critical, inline: the page must never render as a blank white screen if
+     styles.css or app.js fails to load. */
+  html { background: #0b0f1a; color-scheme: dark; }
+  body { margin: 0; background: #0b0f1a; color: #e8edf8; font-family: Tahoma, "Segoe UI", sans-serif; }
+  #app { min-height: 100vh; }
+  .boot { position: fixed; inset: 0; display: grid; place-content: center; gap: 14px; justify-items: center; }
+  .boot-logo { font-size: 40px; }
+  .boot-hint { margin: 0; max-width: 300px; padding: 0 16px; text-align: center; font-size: 14px; line-height: 1.9; color: #9aa7bd; }
+</style>
+<link rel="stylesheet" href="/styles.css" />
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div class="boot" id="boot">
+      <div class="boot-logo">🎁</div>
+      <div class="boot-spinner"></div>
+      <p class="boot-hint">در حال بارگذاری… اگر صفحه باز نشد، ربات را دوباره از تلگرام باز کنید.</p>
+    </div>
+  </div>
+  <noscript>
+    <p class="boot-hint">برای نمایش داشبورد، جاوااسکریپت مرورگر باید فعال باشد.</p>
+  </noscript>
+  <div id="toasts" class="toast-stack" aria-live="polite"></div>
+  <div id="modal-root"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
