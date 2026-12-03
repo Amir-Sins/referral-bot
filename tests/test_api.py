@@ -203,6 +203,10 @@ def test_cookie_session_is_not_accepted(client):
 
 def test_claim_is_rate_limited(client, fresh_db):
     from tests.test_api import init_data as make_init
+    from app import database as db
+
+    db.create_user(456_001, "spam", "Spam", "C456001")
+    db.register_referral(456_001)  # membership gate passed
 
     headers = {
         "X-Telegram-Init-Data": make_init({"id": 456_001, "first_name": "spam"})

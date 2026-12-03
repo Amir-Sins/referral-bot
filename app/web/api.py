@@ -1,15 +1,24 @@
 """JSON API: user dashboard, invite links, leaderboard and admin panel."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import io
+import json
+import os
 import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import config
 from .. import database as db
+from .. import membership as mm
+from .. import realtime
+from .. import security
+from .. import services
 from .. import settings
 from ..utils import make_ref_code
 from . import auth
@@ -78,6 +87,17 @@ def current_user_row(identity: dict) -> dict:
     return row
 
 
+def require_verified(identity: dict) -> dict:
+    """Web rewards follow the same gate as the bot (shared database)."""
+    user = current_user_row(identity)
+    if not _is_admin(identity, user["user_id"]) and not db.is_verified(user["user_id"]):
+        raise HTTPException(
+            status_code=403,
+            detail="ابتدا در تمام چنلها عضو شوید و دکمهٔ تایید عضویت را بزنید.",
+        )
+    return user
+
+
 def _is_admin(identity: dict, user_id: int) -> bool:
     return identity.get("role") == "admin" or config.is_admin(user_id)
 
@@ -143,6 +163,8 @@ def me_payload(identity: dict) -> dict:
             "stock": reward["stock"],
         },
         "is_admin": _is_admin(identity, user["user_id"]),
+        "verified": _is_admin(identity, user["user_id"]) or db.is_verified(user["user_id"]),
+        "channels": settings.channels(),
         "leaderboard_preview": _leaderboard(3, user["user_id"]),
         "recent": db.list_referrals(user["user_id"], limit=4),
         "webapp_ready": config.WEBAPP_URL.startswith("https://"),
@@ -150,6 +172,62 @@ def me_payload(identity: dict) -> dict:
 
 
 # ---------------------------------------------------------------------- auth
+
+def _webhook_secret() -> str:
+    raw = os.getenv("WEBHOOK_SECRET", "").strip()
+    if raw:
+        return raw
+    return hmac.new(
+        b"webhook-secret-salt", config.BOT_TOKEN.encode(), hashlib.sha256
+    ).hexdigest()
+
+
+@router.post("/telegram/webhook/{secret}")
+async def telegram_webhook(secret: str, request: Request):
+    """Secure webhook: verified secret token, then relayed to the bot bus."""
+    expected = _webhook_secret()
+    header_secret = request.headers.get("x-telegram-bot-api-secret-token", "")
+    if not hmac.compare_digest(secret, expected):
+        raise HTTPException(status_code=401, detail="Webhook secret نامعتبر است.")
+    if header_secret and not hmac.compare_digest(header_secret, expected):
+        raise HTTPException(status_code=401, detail="Secret token هدر نامعتبر است.")
+    ratelimit.guard("webhook", "global", 600, 60, "ورودی وب\u200cهوک زیادی دریافت شد.")
+    body = await request.body()
+    try:
+        data = json.loads(body)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="بدنهٔ درخواست JSON معتبر نیست.")
+    if not isinstance(data, dict) or "update_id" not in data:
+        raise HTTPException(status_code=400, detail="ساختار آپدیت تلگرام نامعتبر است.")
+    if not db.claim_update(int(data["update_id"])):
+        return {"ok": True, "duplicate": True}  # idempotent webhook replay
+    realtime.publish("telegram_update", {"update": data}, source="web")
+    return {"ok": True}
+
+
+class EventIn(BaseModel):
+    event_type: str = Field(..., min_length=3, max_length=60,
+                            pattern=r"^[a-z_]+$")
+    payload: dict = Field(default_factory=dict)
+    source: str = Field(default="bot", pattern="^(bot|web)$")
+
+
+@router.post("/internal/events")
+async def internal_events(request: Request):
+    """HMAC-signed, replay-protected channel used by the bot process."""
+    body = await request.body()
+    if not security.verify_signature(
+        request.method, request.url.path, body,
+        request.headers.get("x-signature", ""),
+    ):
+        raise HTTPException(status_code=401, detail="امضای درخواست نامعتبر است.")
+    try:
+        data = EventIn(**json.loads(body))
+    except Exception:
+        raise HTTPException(status_code=400, detail="دادهٔ رویداد نامعتبر است.")
+    event_id = realtime.publish(data.event_type, data.payload, source=data.source)
+    return {"ok": True, "event_id": event_id}
+
 
 @router.get("/health")
 def health():
@@ -162,8 +240,100 @@ def session_state(request: Request):
 
 
 @router.get("/me")
-def me(identity: dict = Depends(require_identity)):
-    return me_payload(identity)
+def me(request: Request, identity: dict = Depends(require_identity)):
+    payload = me_payload(identity)
+    # A Mini App opened with ?code=... carries an invite just like /start does.
+    code = request.query_params.get("code", "").strip()
+    if code and not payload["verified"]:
+        candidate = db.get_user_by_ref_code(code)
+        user_id = payload["profile"]["user_id"]
+        if candidate and candidate["user_id"] != user_id:
+            db.set_pending_referrer(user_id, candidate["user_id"])
+    return payload
+
+
+# ------------------------------------------------------------- membership gate
+
+@router.get("/realtime/token")
+def realtime_token(request: Request, identity: dict = Depends(require_identity)):
+    """Short-lived, HMAC-signed, one-time token for the SSE stream."""
+    user = current_user_row(identity)
+    ratelimit.guard(
+        "sse-token", str(user["user_id"]), 30, 3600,
+        "تعداد درخواستهای زیادی برای ارتباط آنی فرستادید.",
+    )
+    return {"token": security.mint_token(user["user_id"]), "expires_in": security.TOKEN_TTL}
+
+
+@router.get("/events")
+async def events(request: Request, token: str = Query(default="", max_length=2048)):
+    """Server-Sent Events: every state change appears here in real time."""
+    auth = request.headers.get("authorization", "")
+    raw = token or (auth[7:].strip() if auth.lower().startswith("bearer ") else "")
+    claims = security.verify_token(raw)
+    if not claims:
+        raise HTTPException(status_code=401, detail="توکن ارتباط آنی نامعتبر یا منقضی است.")
+    last_id = request.headers.get("last-event-id", "") or request.query_params.get("since", "0")
+    try:
+        cursor = max(0, int(last_id))
+    except (TypeError, ValueError):
+        cursor = 0
+
+    async def frames():
+        yield ": connected\n\n"
+        async for event in realtime.stream(claims["uid"], cursor):
+            yield (
+                f"id: {event['id']}\nevent: {event['event']}\ndata: {event['data']}\n\n"
+            )
+
+    return StreamingResponse(
+        frames(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/membership")
+async def membership_state(identity: dict = Depends(require_identity)):
+    """Same validation as the bot, so the Mini App never grants early access."""
+    user = current_user_row(identity)
+    joined, details = await mm.check_with_http(user_id=user["user_id"])
+    admin = _is_admin(identity, user["user_id"])
+    return {
+        "verified": admin or db.is_verified(user["user_id"]),
+        "all_joined": admin or joined,
+        "channels": details,
+    }
+
+
+@router.post("/membership/confirm")
+async def membership_confirm(request: Request, identity: dict = Depends(require_identity)):
+    """Verify all channels and register the referral on first confirmation."""
+    user = current_user_row(identity)
+    ratelimit.guard(
+        "membership", str(user["user_id"]), 20, 3600,
+        "تایید عضویت زیادی فرستادید؛ کمی بعد دوباره تلاش کنید.",
+    )
+    joined, details = await mm.check_with_http(user_id=user["user_id"])
+    if not joined:
+        return {"ok": False, "verified": False, "channels": details}
+
+    idempotency_key = request.headers.get("idempotency-key", "")[:200] or None
+    result = services.confirm_membership(
+        user["user_id"],
+        [(item["chat_id"], item["joined"]) for item in details],
+        idempotency_key=idempotency_key,
+    )
+    realtime.publish(
+        "membership_verified", {"user_id": user["user_id"]}, source="web"
+    )
+    if result.get("referrer"):
+        await mm.notify_referrer(result["referrer"]["user_id"], result.get("referred_name", ""))
+    return {"ok": True, "verified": True, "channels": details}
 
 
 # -------------------------------------------------------------------- user
@@ -239,13 +409,14 @@ def reward_state(identity: dict = Depends(require_identity)):
 
 
 @router.post("/reward/claim")
-def reward_claim(identity: dict = Depends(require_identity)):
-    user = current_user_row(identity)
+def reward_claim(request: Request, identity: dict = Depends(require_identity)):
+    user = require_verified(identity)
     ratelimit.guard(
         "claim", str(user["user_id"]), 20, 3600,
         "درخواست‌های زیادی برای دریافت کانفیگ فرستادید؛ کمی بعد دوباره تلاش کنید.",
     )
-    result = db.claim_config(user["user_id"])
+    key = request.headers.get("idempotency-key", "")[:200] or None
+    result = services.claim_config(user["user_id"], idempotency_key=key)
     if not result.get("ok"):
         result["state"] = db.reward_state(user["user_id"])
     return result
@@ -253,7 +424,7 @@ def reward_claim(identity: dict = Depends(require_identity)):
 
 @router.post("/reward/request")
 def reward_request(identity: dict = Depends(require_identity)):
-    user = current_user_row(identity)
+    user = require_verified(identity)
     ratelimit.guard(
         "restock", str(user["user_id"]), 10, 3600,
         "درخواست‌های زیادی ثبت شد؛ بعداً دوباره تلاش کنید.",
@@ -271,6 +442,7 @@ class SettingsIn(BaseModel):
     config_cost: Optional[int] = Field(default=None, ge=1, le=1000)
     configs_per_day: Optional[int] = Field(default=None, ge=1, le=50)
     config_trial: Optional[bool] = None
+    group_welcome_text: Optional[str] = Field(default=None, max_length=2000)
 
 
 @router.get("/admin/overview")
@@ -305,6 +477,7 @@ def admin_settings(identity: dict = Depends(require_admin)):
         "config_trial": settings.trial_enabled(),
         "bot_username": settings.bot_username(),
         "webapp_url": config.WEBAPP_URL,
+        "group_welcome_text": settings.welcome_text(),
     }
 
 
@@ -314,7 +487,34 @@ def admin_settings_update(body: SettingsIn, identity: dict = Depends(require_adm
         body.channel_id, body.channel_invite_link, body.reward_threshold,
         cost=body.config_cost, per_day=body.configs_per_day, trial=body.config_trial,
     )
+    if body.group_welcome_text is not None:
+        settings.update_welcome_text(body.group_welcome_text)
+    realtime.publish("settings_updated", {"by": identity.get("user_id")}, source="web")
     return admin_settings(identity)
+
+
+class ChannelIn(BaseModel):
+    chat_id: str = Field(..., min_length=1, max_length=120)
+    name: str = Field(..., min_length=1, max_length=120)
+    invite_link: str = Field(default="", max_length=300)
+    position: int = Field(default=0, ge=0, le=1000)
+
+
+class ChannelsIn(BaseModel):
+    channels: list[ChannelIn] = Field(default_factory=list, max_length=20)
+
+
+@router.get("/admin/channels")
+def admin_channels(identity: dict = Depends(require_admin)):
+    return {"items": settings.channels()}
+
+
+@router.put("/admin/channels")
+def admin_channels_update(body: ChannelsIn, identity: dict = Depends(require_admin)):
+    """Replace the channel list shown as glass buttons in the bot."""
+    items = [item.model_dump() for item in body.channels]
+    realtime.publish("channels_updated", {"count": len(items)}, source="web")
+    return {"items": db.replace_channels(items)}
 
 
 @router.post("/admin/pending/{referred_id}/confirm")
@@ -339,6 +539,7 @@ def client_config(request: Request):
         "webapp_url": config.WEBAPP_URL,
         "bot_username": settings.bot_username(),
         "channel_link": settings.invite_link(),
+        "channels": settings.channels(),
     }
 
 

@@ -7,8 +7,9 @@ import tempfile
 os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(prefix="refapp-test-"), "test.db")
 os.environ["BOT_TOKEN"] = "123456:TEST-TOKEN"
 os.environ["RUN_BOT"] = "0"
-os.environ.pop("TURSO_DATABASE_URL", None)
-os.environ.pop("TURSO_AUTH_TOKEN", None)
+# Empty (not removed) so load_dotenv() cannot resurrect the real .env values.
+os.environ["DATABASE_URL"] = ""
+os.environ["TRUSTED_HOSTS"] = ""
 os.environ["ADMIN_IDS"] = "424242"
 os.environ["BOT_USERNAME"] = "test_bot"
 os.environ.pop("CHANNEL_ID", None)

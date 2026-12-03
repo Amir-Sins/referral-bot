@@ -17,6 +17,22 @@ def bot_username() -> str:
     return (db.get_setting("bot_username", config.BOT_USERNAME) or "").lstrip("@")
 
 
+def channels() -> list[dict]:
+    """Channels to join: admin panel values first, ENV defaults as fallback."""
+    stored = db.list_channels()
+    if stored:
+        return stored
+    return [
+        {
+            "chat_id": item["chat_id"],
+            "name": item["name"],
+            "invite_link": item.get("invite_link") or "",
+            "position": item.get("position", index),
+        }
+        for index, item in enumerate(config.CHANNELS)
+    ]
+
+
 def reward_threshold() -> int:
     try:
         return max(1, int(db.get_setting("reward_threshold", config.REWARD_THRESHOLD)))
@@ -44,6 +60,16 @@ def trial_enabled() -> bool:
     if raw is None:
         return config.CONFIG_TRIAL
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def welcome_text() -> str:
+    return db.get_setting("group_welcome_text", "") or (
+        "درباره ربات: ربات دعوت و عضویت با اعتبارسنجی امن"
+    )
+
+
+def update_welcome_text(text: str) -> None:
+    db.set_setting("group_welcome_text", text.strip()[:2000])
 
 
 def ref_link(code: str) -> str:

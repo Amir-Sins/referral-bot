@@ -31,6 +31,10 @@
     if (webApp && webApp.initData) return String(webApp.initData);
     return hashInitData;
   };
+  // The bot opens the Mini App with ?code=<invite code>; keep it so the web
+  // process can attribute the referral just like /start does.
+  const inviteCode = new URLSearchParams(window.location.search).get("code") || "";
+  const mePath = () => (inviteCode ? `/api/me?code=${encodeURIComponent(inviteCode)}` : "/api/me");
   const appEl = document.getElementById("app");
   const toastStack = document.getElementById("toasts");
   const modalRoot = document.getElementById("modal-root");
@@ -46,6 +50,7 @@
     usersPage: 1,
     configsPage: 1,
     configsStatus: "",
+    channelsDraft: null,
     reward: null,
     issuedConfig: "",
   };
@@ -330,6 +335,25 @@
     const link = me.invite_link || "";
     const channel = me.channel || {};
 
+    const gate = me.verified
+      ? ""
+      : `
+        <div class="card card-pad" style="margin-top:16px">
+          <h2>🔒 عضویت در چنلها</h2>
+          <p class="muted">برای استفاده از ربات و وباپ ابتدا در تمام چنلهای زیر عضو شوید.</p>
+          <div class="list" style="margin:12px 0">
+            ${(me.channels || [])
+              .map((c) => {
+                const href = c.invite_link || (String(c.chat_id || "").startsWith("@") ? "https://t.me/" + String(c.chat_id).slice(1) : "#");
+                return `<a class="item" href="${esc(href)}" target="_blank" rel="noopener">
+                  <div class="item-main"><div class="item-title">📢 ${esc(c.name || c.chat_id)}</div></div>
+                </a>`;
+              })
+              .join("")}
+          </div>
+          <button class="btn btn-primary btn-block" data-action="membership-confirm">✅ تایید عضویت</button>
+        </div>`;
+
     const recent = (me.recent || []).length
       ? (me.recent || [])
           .map(
@@ -364,6 +388,7 @@
       : emptyState("جدول هنوز خالی است", "با اولین دعوت تاییدشده وارد جدول برترین‌ها می‌شوی.", "🏆");
 
     return `
+      ${gate}
       <div class="hero">
         <div class="hero-greet">
           <div class="avatar avatar-brand" style="width:46px;height:46px;flex-basis:46px">${initials(me.profile.first_name)}</div>
@@ -549,6 +574,7 @@
     const tabs = [
       { key: "overview", label: "نمای کلی" },
       { key: "configs", label: "کانفیگ‌ها" },
+      { key: "channels", label: "چنلها" },
       { key: "users", label: "کاربران" },
       { key: "settings", label: "تنظیمات" },
     ];
@@ -682,6 +708,71 @@
         <div class="row">
           <button class="btn btn-ghost btn-sm" data-action="page" data-page="${data.page - 1}" ${data.page <= 1 ? "disabled" : ""}>قبلی</button>
           <button class="btn btn-ghost btn-sm" data-action="page" data-page="${data.page + 1}" ${data.page >= data.pages ? "disabled" : ""}>بعدی</button>
+        </div>
+      </div>`;
+  }
+
+  function collectChannels() {
+    const items = [];
+    document.querySelectorAll("[data-channel-field]").forEach((node) => {
+      const index = Number(node.dataset.index);
+      if (!items[index]) items[index] = { chat_id: "", name: "", invite_link: "" };
+      items[index][node.dataset.channelField] = String(node.value || "").trim();
+    });
+    return items
+      .filter(Boolean)
+      .map((item, position) => ({
+        chat_id: item.chat_id,
+        name: item.name || item.chat_id,
+        invite_link: item.invite_link || "",
+        position,
+      }));
+  }
+
+  function awaitSafeChannels() {
+    return state.channelsDraft || collectChannels();
+  }
+
+  async function saveChannels(button) {
+    const channels = collectChannels().filter((item) => item.chat_id);
+    button.disabled = true;
+    try {
+      await api("/api/admin/channels", { method: "PUT", body: { channels } });
+      toast("چنلها ذخیره شد ✓", "ok");
+      state.channelsDraft = null;
+      loadView();
+    } catch (_) {
+      button.disabled = false;
+    }
+  }
+
+  function adminChannelsHtml(data) {
+    const items = state.channelsDraft || (data.items || []);
+    const rows = items
+      .map(
+        (c, i) => `
+        <div class="card card-pad" style="margin-bottom:10px">
+          <div class="field">
+            <label>آیدی چنل (مثلاً @channel یا -100...)
+            <input class="input" data-channel-field="chat_id" data-index="${i}" value="${esc(c.chat_id || "")}" /></label>
+            <label>نام دکمه شیشهای
+            <input class="input" data-channel-field="name" data-index="${i}" value="${esc(c.name || "")}" /></label>
+            <label>لینک دعوت
+            <input class="input" data-channel-field="invite_link" data-index="${i}" value="${esc(c.invite_link || "")}" /></label>
+          </div>
+          <button class="btn btn-soft btn-sm" data-action="channel-remove" data-index="${i}">🗑 حذف چنل</button>
+        </div>`
+      )
+      .join("");
+
+    return `
+      <div class="card card-pad">
+        <h2>چنلهای عضویت</h2>
+        <p class="muted">کاربر قبل از استفاده از ربات باید در تمام این چنلها عضو شود. تغییرات در دیتابیس ذخیره و مقدم بر مقادیر ENV است.</p>
+        <div style="margin-top:14px">${rows || emptyState("چنلی تنظیم نشده", "یک چنل اضافه کنید.", "📢")}</div>
+        <div class="row" style="gap:8px; margin-top:14px">
+          <button class="btn btn-ghost" data-action="channel-add">➕ چنل جدید</button>
+          <button class="btn btn-primary" data-action="channel-save">💾 ذخیره</button>
         </div>
       </div>`;
   }
@@ -919,7 +1010,7 @@
     try {
       let html = "";
       if (state.route === "dashboard") {
-        const me = await api("/api/me");
+        const me = await api(mePath());
         state.me = me;
         html = dashboardHtml(me);
       } else if (state.route === "reward") {
@@ -946,6 +1037,8 @@
             api("/api/admin/reward/requests?limit=50"),
           ]);
           body = adminConfigsHtml(inventory, requests.items);
+        } else if (state.adminTab === "channels") {
+          body = adminChannelsHtml(await api("/api/admin/channels"));
         } else if (state.adminTab === "settings") {
           body = adminSettingsHtml(await api("/api/admin/settings"));
         } else {
@@ -1154,6 +1247,72 @@
     }
   }
 
+  async function confirmMembership(button) {
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = "در حال بررسی…";
+    try {
+      const result = await api("/api/membership/confirm", { method: "POST", body: {} });
+      if (result.ok) {
+        haptic("success");
+        toast("عضویت تایید شد ✓", "ok");
+        state.me = await api(mePath());
+        bootShell(state.me);
+        return;
+      }
+      haptic("error");
+      button.textContent = "❌ عضو همه چنلها نشدهاید";
+      setTimeout(() => {
+        button.textContent = original;
+        button.disabled = false;
+      }, 3000);
+    } catch (_) {
+      button.textContent = original;
+      button.disabled = false;
+    }
+  }
+
+  /* ------------------------------------------------------------ realtime */
+  let realtimeSource = null;
+  let realtimeRetry = null;
+
+  async function connectRealtime() {
+    if (!initDataNow()) return;
+    if (realtimeSource) realtimeSource.close();
+    try {
+      const tokenData = await api("/api/realtime/token");
+      const source = new EventSource(
+        "/api/events?token=" + encodeURIComponent(tokenData.token)
+      );
+      realtimeSource = source;
+      let refreshTimer = null;
+      const refreshSoon = () => {
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => {
+          if (state.me) loadView();
+        }, 400);
+      };
+      source.onmessage = refreshSoon;
+      [
+        "membership_verified", "referral_confirmed", "config_claimed",
+        "settings_updated", "channels_updated", "bot_promoted", "bot_added",
+        "group_new_member",
+      ].forEach((name) => source.addEventListener(name, () => {
+        toast("وضعیت بهروزرسانی شد", "ok");
+        refreshSoon();
+      }));
+      source.onerror = () => {
+        source.close();
+        if (realtimeSource === source) realtimeSource = null;
+        clearTimeout(realtimeRetry);
+        realtimeRetry = setTimeout(connectRealtime, 2000);
+      };
+    } catch (_) {
+      clearTimeout(realtimeRetry);
+      realtimeRetry = setTimeout(connectRealtime, 5000);
+    }
+  }
+
   /* ---------------------------------------------------------------- login */
   function loginErrorMessage(error) {
     if (!error) return "ورود امکانپذیر نشد. دوباره تلاش کنید.";
@@ -1246,6 +1405,9 @@
       if (action === "login-retry") {
         event.preventDefault();
         attemptLogin();
+      } else if (action === "membership-confirm") {
+        event.preventDefault();
+        confirmMembership(target);
       } else if (action === "copy") {
         event.preventDefault();
         const me = state.me;
@@ -1267,6 +1429,7 @@
       } else if (action === "admin-tab") {
         event.preventDefault();
         state.adminTab = target.dataset.tab;
+        state.channelsDraft = null;
         if (state.route !== "admin") go("admin");
         else loadView();
       } else if (action === "confirm") {
@@ -1299,6 +1462,21 @@
         event.preventDefault();
         state.configsPage = Math.max(1, Number(target.dataset.page) || 1);
         loadView();
+      } else if (action === "channel-add") {
+        event.preventDefault();
+        const data = awaitSafeChannels();
+        data.push({ chat_id: "", name: "", invite_link: "" });
+        state.channelsDraft = data;
+        loadView();
+      } else if (action === "channel-remove") {
+        event.preventDefault();
+        const data = collectChannels();
+        data.splice(Number(target.dataset.index), 1);
+        state.channelsDraft = data;
+        loadView();
+      } else if (action === "channel-save") {
+        event.preventDefault();
+        saveChannels(target);
       } else if (action === "config-status") {
         event.preventDefault();
         configAction(target.dataset.id, target.dataset.op);
@@ -1349,6 +1527,7 @@
       ]);
       state.me = me;
       bootShell(me);
+      connectRealtime();
     } catch (error) {
       const hint = preflightProblem
         ? " سرور وب پاسخ نداد؛ آدرس وباپ و TRUSTED_HOSTS را بررسی کنید."
@@ -1361,7 +1540,7 @@
     let lastError;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        return await api("/api/me");
+        return await api(mePath());
       } catch (error) {
         lastError = error;
         if (!error.needsSignIn || attempt === 1) break;

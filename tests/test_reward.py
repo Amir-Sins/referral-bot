@@ -172,6 +172,7 @@ def test_reward_api_claim_flow(client, fresh_db):
 
     # The web app creates the member on first authenticated call.
     client.get("/api/me")
+    fresh_db.register_referral(user)  # membership gate passed
     invited = 777_002
     fresh_db.create_user(invited, "invited", "Invited", "C777002")
     fresh_db.set_referrer(invited, user)

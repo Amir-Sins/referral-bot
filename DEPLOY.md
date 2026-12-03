@@ -4,7 +4,7 @@
 
 ```
 ┌─────────────────┐        ┌──────────────────┐        ┌─────────────────┐
-│  Vercel         │        │  pella.app       │        │  Turso (libSQL) │
+│  Vercel         │        │  pella.app       │        │  PostgreSQL         │
 │  FastAPI + SPA  │◄──────►│  ربات (polling)  │◄──────►│  دیتابیس مشترک  │
 └─────────────────┘        └──────────────────┘        └─────────────────┘
 ```
@@ -13,7 +13,7 @@
 - Vercel سرورلس است و فرآیند دائمی (polling ربات) را اجرا نمیکند.
 - فایل سیستم Vercel موقتی است؛ SQLite محلی (`data/bot.db`) روی آن پایدار نیست.
 - پلتفرم pella فرآیند دائمی اجرا میکند، پس ربات آنجا میماند.
-- هر دو به یک دیتابیس ابری Turso متصل میشوند تا آمار و کانفیگها مشترک بماند.
+- هر دو به یک دیتابیس PostgreSQL متصل میشوند تا آمار و کانفیگها مشترک بماند.
 
 ---
 
@@ -32,26 +32,12 @@ git push -u origin main
 
 ---
 
-## مرحله ۲ — ساخت دیتابیس Turso
+## مرحله ۲ — ساخت دیتابیس PostgreSQL
 
-1. وارد https://turso.tech شوید (پلن رایگان کافی است).
-2. CLI را نصب و لاگین کنید:
-   ```bash
-   curl -sSfL https://get.tur.so/install.sh | bash
-   turso auth signup     # یا turso auth login
-   ```
-3. دیتابیس بسازید و اطلاعات اتصال را بگیرید:
-   ```bash
-   turso db create referral-app
-   turso db show referral-app --url        # libsql://referral-app-xxxx.turso.io
-   turso db tokens create referral-app     # توکن دسترسی
-   ```
-4. اگر قبلاً کاربر/دعوت/کانفیگ ثبت کردهاید، دیتای محلی را منتقل کنید:
-   ```bash
-   pip install libsql python-dotenv
-   TURSO_DATABASE_URL="libsql://..." TURSO_AUTH_TOKEN="..." python migrate_to_turso.py
-   ```
-   اسکریپت جدولها را میسازد و ردیفها را کپی میکند. اگر دیتای قبلی ندارید، این مرحله را رد کنید (اسکیمای جداول در اولین اجرا ساخته میشود).
+1. یک دیتابیس PostgreSQL ابری بسازید (مثلاً Neon، Supabase یا هر ارائهدهندهٔ دیگری).
+2. آدرس اتصال را بگیرید: `postgresql://user:password@host:5432/dbname`.
+3. نیازی به ساخت دستی جدولها نیست؛ جدولها در اولین اجرا ساخته میشوند.
+4. اگر از دیتابیس محلی SQLite دیتای قبلی دارید، مرحلهٔ ۷ (پایین) را ببینید.
 
 ---
 
@@ -69,8 +55,7 @@ git push -u origin main
    | --- | --- |
    | `BOT_TOKEN` | توکن ربات از @BotFather |
    | `WEBAPP_URL` | `https://<project>.vercel.app` (بعداً دامنه سفارشی) |
-   | `TURSO_DATABASE_URL` | آدرس `libsql://...` |
-   | `TURSO_AUTH_TOKEN` | توکن Turso |
+    | `DATABASE_URL` | `postgresql://user:password@host:5432/db` |
    | `ADMIN_IDS` | شناسه عددی ادمین (جدا با ویرگول) |
    | `CHANNEL_ID` | `@channel` یا `-100...` |
    | `CHANNEL_INVITE_LINK` | لینک دعوت چنل (اختیاری) |
@@ -113,8 +98,7 @@ git push -u origin main
    | --- | --- |
    | `BOT_TOKEN` | همان توکن |
    | `WEBAPP_URL` | آدرس Vercel (همان مقدار مرحله ۳) |
-   | `TURSO_DATABASE_URL` | همان آدرس |
-   | `TURSO_AUTH_TOKEN` | همان توکن |
+    | `DATABASE_URL` | `postgresql://user:password@host:5432/db` |
    | `ADMIN_IDS` | شناسه ادمین |
    | `CHANNEL_ID` | آیدی چنل |
    | `CHANNEL_INVITE_LINK` | لینک دعوت چنل |
@@ -145,7 +129,7 @@ git push -u origin main
 ## مرحله ۶ — کارهایی که بعد از استقرار باید انجام دهید
 
 ### ضروری
-- [ ] **پشتیبانگیری**: در Turso پلن پولی را فعال کنید (Point-in-Time Recovery) یا هر روز با `turso db dump` خروجی بگیرید.
+- [ ] **پشتیبانگیری**: در PostgreSQL پشتیبانگیری خودکار را فعال کنید (Point-in-Time Recovery) یا هر روز با `pg_dump` خروجی بگیرید.
 - [ ] **چرخاندن توکن ربات**: چون توکن در `.env` و در گفتگوها نمایش داده شده، از @BotFather `/revokeToken` بگیرید و مقدار جدید را در Vercel و pella وارد کنید.
 - [ ] **پنل ادمین**: از تب «کانفیگها» لینکهای VPN را وارد کنید؛ بدون استخر، کاربران پیام «موجودی تمام شد» میگیرند.
 - [ ] **چنل**: ربات را ادمین کنید و `CHANNEL_ID` را درست وارد کنید، وگرنه دکمه «بررسی عضویت» خطا میدهد.
@@ -153,7 +137,7 @@ git push -u origin main
 ### امنیت
 - [ ] `TRUSTED_HOSTS` را فقط دامنه واقعی خود بگذارید (جلوگیری از Host header attack).
 - [ ] `API_DOCS=0` بماند (پیشفرض).
-- [ ] توکن Turso را در هیچجا کامیت نکنید؛ فقط در Environment Variables.
+- [ ] رمز دیتابیس PostgreSQL را در هیچجا کامیت نکنید؛ فقط در Environment Variables.
 
 ### محدودیتها و بهبودها
 - [ ] محدودساز نرخ (rate limit) فعلی **درونحافظهای** است؛ روی Vercel هر نمونه کنتور جداگانه دارد. برای سختگیری بیشتر میتوانید آن را بهredis/Upstash منتقل کنید.
@@ -184,3 +168,131 @@ git push -u origin main
 
 برای چک سریع: `/api/health` باید `{"status":"ok","bot":true}` برگرداند؛ اگر `bot:false` است
 یعنی توکن روی سرور وب خالی است. پس از اصلاح توکن، وباپ را در تلگرام ببندید و دوباره باز کنید.
+
+
+---
+
+## مرحله ۷ — مهاجرت و نگهداری PostgreSQL
+
+پس از migrate کامل به PostgreSQL، متغیرها را در **هر دو** سرویس (Vercel و pella) یکسان بگذارید:
+
+| کلید | مقدار |
+| --- | --- |
+| `DATABASE_URL` | `postgresql://user:password@host:5432/db` (همان مقدار در Vercel و pella) |
+| `CHANNELS_JSON` | لیست چنلها با `chat_id`، `name` و `invite_link` |
+
+نکات:
+
+- `psycopg[binary]>=3.1` به `requirements.txt` اضافه شده است.
+- جدولها بهصورت خودکار در اولین اجرا ساخته میشوند (`SKIP_DB_INIT=0` بماند).
+- برای انتقال دیتای قبلی از Turso، از `migrate_to_postgres.py` با `SOURCE_TURSO_*` (یکبار، با نصب موقت libsql) استفاده کنید.
+- چنلها را میشود از پنل وب (تب مدیریت → چنلها) هم ویرایش کرد؛ مقدار دیتابیس بر `CHANNELS_JSON` مقدم است.
+
+
+---
+
+## معماری امن لحظهای (Bot ⇄ WebApp ⇄ PostgreSQL)
+
+### جریان داده (Data Flow)
+
+```
+   Telegram Updates                     Telegram WebApp (initData امضاشده)
+          │                                          │
+          ▼                                          ▼
+   python-telegram-bot                       FastAPI (REST + SSE)
+   (هندلرها / اعتبارسنجی)                    (/api/* + /api/events)
+          │                                          │
+          ├──────► shared PostgreSQL ◄───────────────┤
+          │        (users / referrals / events /      │
+          │         chat_placements / nonces)          │
+          │                                          │
+                 └── event_poller ◄──── events(source='web') ┘
+```
+
+- **منبع حقیقت واحد** دیتابیس مشترک است (`DATABASE_URL`)؛ ربات و وباپ هیچ وضعیت بحرانی را فقط در حافظه نگه نمیدارند.
+- **رویدادها** در جدول append-only `events` نوشته میشوند. وباپ از طریق SSE (`GET /api/events`) و ربات از طریق `event_poller` بلافاصله دریافت میکنند.
+- **وبهوک امن** `POST /api/telegram/webhook/{WEBHOOK_SECRET}` و بررسی `X-Telegram-Bot-Api-Secret-Token` آپدیتها را به باس رویداد میفرستد و ربات آنها را پردازش میکند (جایگزین polling در استقرار serverless).
+
+### طراحی امنیت
+
+| سازوکار | پیادهسازی |
+| --- | --- |
+| احراز هویت وباپ | بررسی HMAC-SHA256ای `initData` تلگرام + محدودیت عمر (`INIT_DATA_MAX_AGE`) |
+| توکن لحظهای SSE | JWT مانند HS256 با `exp` (۶۰ ثانیه) + `nonce` یکبارمصرف — `app/security.py` |
+| امضای درخواست داخلی | `X-Signature: v1=<ts>.<nonce>.<sig>` بر اساس `method\npath\nsha256(body)\nts\nnonce` |
+| جلوگیری از Replay | جدول `nonces` با کلید یکتا و انقضاء؛ توکن/امضا دوبار پذیرفته نمیشود |
+| وبهوک | Secret Token در مسیر و در هدر، مقایسه با `hmac.compare_digest` |
+| جلوگیری از تقلب رفرال | `register_referral` اتمیک، فقط بار اول (`verified_at IS NULL`)، UNIQUE روی `referred_id`، تعیین pending referrer تنها قبل از تایید |
+| Race condition | تراکنش + `BEGIN IMMEDIATE` در SQLite و conditional UPDATE در PostgreSQL |
+| Rate limiting | `/api/reward/claim`، `/api/membership/confirm`، `/api/realtime/token` و وبهوک |
+| لاگینگ | logger ساختاریافته، بدون ثبت توکن/امضا؛ خطاها به `.debug()` هدایت میشوند |
+
+### متغیرهای محیطی امنیتی جدید
+
+| متغیر | توضیح |
+| --- | --- |
+| `WEBHOOK_SECRET` | secret وبهوک تلگرام (`/setWebhook?secret_token=...`)؛ خالی = مشتقشده از BOT_TOKEN |
+| `INTERNAL_API_SECRET` | کلید امضای درخواستهای داخلی؛ خالی = مشتقشده از BOT_TOKEN |
+| `DATABASE_URL` | دیتابیس PostgreSQL مشترک (الزامی در production) |
+
+### هندلرهای گروه/کانال
+
+- `my_chat_member`: هنگام اضافهشدن ربات، پیام «ربات با موفقیت اضافه شد» + دکمهٔ «ربات را مدیریت کنید» (لینک `?startgroup=promote_<chat_id>` / `?startchannel=...`). هنگام اdmینشدن، **همان پیام** ویرایش و دکمه حذف میشود.
+- `new_chat_members`: خوشآمدگویی + «درباره ربات» + دکمهٔ «رفتن به ربات». اگر اضافهکننده مالک (creator) گروه/کانال باشد، لینک شامل `?start=<REF_CODE_OWNER>` است و رفرال به مالک ثبت میشود؛ در غیر این صورت لینک ساده ربات.
+- وضعیت مالکیت، شناسه چت، اضافهکننده و رفرال در `chat_placements` / `welcome_log` / `users.pending_referrer_id` ثبت میشود.
+
+### راهاندازی و تست
+
+```bash
+pip install -r requirements.txt
+python run.py            # ربات (polling) + وباپ + SSE
+python -m pytest -q      # 71 تست
+```
+
+سناریوهای کلیدی تست:
+- توکن SSE معتبر/دستکاریشده/تکراری (replay)، امضای داخلی معتبر/تکراری.
+- وبهوک با secret اشتباه رد میشود و با secret درست رویداد `telegram_update` منتشر میکند.
+- اضافه کردن ربات → دکمهٔ مدیریت؛ اdmینشدن → ویرایش همان پیام و حذف دکمه.
+- عضو جدید: لینک رفرال مالک در صورت مالکیت، لینک ساده در غیر آن، جلوگیری از خوشآمدگویی تکراری.
+- مراحل قبل: گیت عضویت، دکمهٔ سبز/قرمز ۳ ثانیهای، ثبت بار اول رفرال و پیام «+1 امتیاز».
+
+برای وبهوک در production:
+```bash
+curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
+  -d "url=https://<domain>/api/telegram/webhook/<WEBHOOK_SECRET>" \
+  -d "secret_token=<WEBHOOK_SECRET>" \
+  -d "allowed_updates=["message","callback_query","my_chat_member","chat_member","chat_join_request"]"
+```
+و `RUN_BOT=0` روی Vercel (ربات رویدادها را از باس مشترک مصرف میکند).
+
+
+---
+
+## لایه سرویس مشترک و قواعد جدید (نسخهٔ نهایی)
+
+- **یک منبع حقیقت:** تمام قواعد رفرال/اعتبارسنجی/پاداش در `app/services.py`. ربات و وباپ هر دو از کلاینتهای این لایهاند؛ منطق تجاری تکرار نمیشود.
+- **مدل کاربر:** یک رکورد یکتا per `telegram_id` در `users`؛ وبiap همان رکورد را میبیند.
+- **امنیت:** `initData` حداکثر ۵ دقیقه معتبر است (`INIT_DATA_MAX_AGE=300`)؛ توکن SSE و امضای داخلی یکبارمصرفاند (`nonces`). وبهوک با `WEBHOOK_SECRET` و هدر secret token محافظت میشود.
+- **Idempotency:** `update_id` تلگرام و `Idempotency-Key` وباپ یکبار پذیرفته میشوند؛ تکرار webhook/کلیک اثری ندارد.
+- **وضعیت کاربر:** `new → pending → validated → credited → config_delivered` با timestamp در `users.state` و رویداد در `events_outbox` (`events`).
+- **membership_checks:** نتیجهٔ هر بررسی عضویت سمت سرور با زمان ثبت میشود؛ به کلاینت اعتماد نمیشود.
+- **خوشآمدگویی گروه:** متن معرفی از تنظیمات دیتابیس خوانده میشود (`/api/admin/settings` → `group_welcome_text`)؛ نام کاربر با `first_name` و سپس `username` fallback و HTML escape میشود. حداکثر یک خوشآمد به ازای `(chat_id, user_id)`.
+- **لینک رفرال مالک:** `https://t.me/<bot>?start=ref_<REF_CODE>`؛ `/start` پیشوند `ref_` را میپذیرد. مالکیت در `chat_placements` ثبت و با رویداد `chat_member` (creator جدید) بهروزرسانی میشود.
+- **لینک مدیریت ربات:** برای چت با username → `https://t.me/<chat_username>`؛ برای چت بدون username → deep link همان چت با `?startgroup=promote_<chat_id>` / `?startchannel=...`.
+- **Retry:** خطاهای ارسال (429/flood/-blocked) در `retry_queue` با backoff نمایی و حداکثر ۶ تلاش قرار میگیرند؛ حلقهٔ بیپایان وجود ندارد.
+- **تخصیص کانفیگ:** در PostgreSQL با `SELECT ... FOR UPDATE SKIP LOCKED` و UPDATE مشروط، یک کانفیگ هرگز دو بار تخصیص نمییابد.
+
+### اسکریپت وبهوک و OpenAPI
+
+```bash
+python set_webhook.py https://your-domain.example   # secret_token را تنظیم میکند
+# مستندات API: /api/docs (API_DOCS=1)
+```
+
+### تستهای معیار پذیرش
+
+```bash
+python -m pytest -q
+# 74 passed: شامل اضافه/ادمینشدن ربات، لینک مالک/غیرمالک، first-wins،
+# self/blocked/loop referral، initData منقضی/idempotency webhook، تخصیص کانفیگ و SSE.
+```

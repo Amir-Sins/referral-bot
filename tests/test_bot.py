@@ -1,8 +1,6 @@
 """Bot wiring tests: keyboards, menu registration and stats text."""
 from __future__ import annotations
 
-from urllib.parse import unquote
-
 from app import handlers, settings
 from app.utils import make_ref_code
 
@@ -32,7 +30,7 @@ def test_get_or_create_user_creates_then_updates(fresh_db):
     assert row["first_name"] == "نام دوم"
 
 
-def test_main_keyboard_callback_data():
+def test_main_keyboard_has_no_share_claim_stats_or_top():
     markup = handlers.main_keyboard("my_bot", "CODE1")
     callbacks = [
         button.callback_data
@@ -40,40 +38,43 @@ def test_main_keyboard_callback_data():
         for button in row
         if button.callback_data
     ]
-    assert "stats" in callbacks
-    assert "top" in callbacks
-
-    share = markup.inline_keyboard[0][0]
-    assert share.url and "t.me/share/url" in share.url
-    assert "t.me/my_bot?start=CODE1" in unquote(share.url)
+    for removed in ("stats", "top", "claim", "check"):
+        assert removed not in callbacks
+    urls = [button.url for row in markup.inline_keyboard for button in row if button.url]
+    assert not any("t.me/share/url" in url for url in urls)
 
 
-def test_main_keyboard_has_webapp_button_next_to_share(monkeypatch):
+def test_main_keyboard_webapp_button(monkeypatch):
     monkeypatch.setattr(handlers.config, "WEBAPP_URL", "https://app.example.com")
-
     markup = handlers.main_keyboard("my_bot", "CODE1")
     first_row = markup.inline_keyboard[0]
-
-    assert first_row[0].url and "t.me/share/url" in first_row[0].url
-    webapp = first_row[1]
-    assert webapp.web_app is not None
-    assert webapp.web_app.url == "https://app.example.com/?code=CODE1"
-
-    all_buttons = [button for row in markup.inline_keyboard for button in row]
-    assert sum(1 for button in all_buttons if button.web_app) == 1
+    assert len(first_row) == 1
+    assert first_row[0].web_app.url == "https://app.example.com/?code=CODE1"
 
 
 def test_webapp_button_always_visible_without_webapp_url(monkeypatch):
-    """The welcome keyboard must not lose the button when WEBAPP_URL is empty."""
     monkeypatch.setattr(handlers.config, "WEBAPP_URL", "")
-
     markup = handlers.main_keyboard("my_bot", "CODE1")
     first_row = markup.inline_keyboard[0]
-
-    assert len(first_row) == 2
-    webapp = first_row[1]
+    assert len(first_row) == 1
+    webapp = first_row[0]
     assert webapp.web_app is None
     assert webapp.url == "https://t.me/my_bot?startapp=web"
+
+
+def test_admin_keyboard_has_channel_list_button(monkeypatch):
+    monkeypatch.setattr(handlers.config, "WEBAPP_URL", "https://app.example.com")
+    markup = handlers.admin_keyboard("my_bot", "CODE1")
+    first_row = markup.inline_keyboard[0]
+    assert len(first_row) == 2
+    assert first_row[0].web_app is not None
+    assert first_row[1].callback_data == "admin_channels"
+    assert "لیست کانال" in first_row[1].text
+
+    second_row = markup.inline_keyboard[1]
+    assert "startgroup=true" in second_row[0].url
+    assert second_row[1].callback_data == "admin_help"
+    assert "راهنما" in second_row[1].text
 
 
 def test_stats_text_uses_configured_threshold(fresh_db):

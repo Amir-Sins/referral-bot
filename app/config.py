@@ -1,6 +1,7 @@
 """Environment based configuration for the referral bot and web app."""
 from __future__ import annotations
 
+import json
 import os
 
 from dotenv import load_dotenv
@@ -28,6 +29,70 @@ except ValueError:
 
 DB_PATH = os.getenv("DB_PATH", "data/bot.db").strip() or "data/bot.db"
 
+# When set, every process (bot + web app) talks to the same PostgreSQL server.
+# Without it the app falls back to local SQLite only for development/tests.
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+
+def _parse_channels() -> list[dict]:
+    """Channels a member must join, in the order shown on the inline buttons.
+
+    ``CHANNELS_JSON`` is a JSON list of ``{"chat_id", "name", "invite_link"}``.
+    The legacy single-channel environment variables are kept as a fallback so
+    older deployments keep working until the admin panel saves a new list.
+    """
+    raw = os.getenv("CHANNELS_JSON", "").strip()
+    # Tolerate common .env mistakes such as
+    # CHANNELS_JSON=CHANNELS_JSON='[{...}]' or quotes around the whole value.
+    if raw.lower().startswith("channels_json="):
+        raw = raw.split("=", 1)[1].strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+        raw = raw[1:-1].strip()
+
+    channels: list[dict] = []
+    if raw:
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            data = []
+        if isinstance(data, dict):
+            data = [data]
+        if isinstance(data, list):
+            for index, item in enumerate(data):
+                if not isinstance(item, dict):
+                    continue
+                chat_id = str(
+                    item.get("chat_id") or item.get("id") or item.get("username") or ""
+                ).strip()
+                if not chat_id:
+                    continue
+                channels.append(
+                    {
+                        "chat_id": chat_id,
+                        "name": str(item.get("name") or item.get("title") or chat_id).strip(),
+                        "invite_link": str(
+                            item.get("invite_link") or item.get("invite")
+                            or item.get("url") or item.get("link") or ""
+                        ).strip(),
+                        "position": int(item.get("position", index) or index),
+                    }
+                )
+    legacy_id = os.getenv("CHANNEL_ID", "").strip()
+    if not channels and legacy_id:
+        channels = [
+            {
+                "chat_id": legacy_id,
+                "name": "چنل اصلی",
+                "invite_link": os.getenv("CHANNEL_INVITE_LINK", "").strip(),
+                "position": 0,
+            }
+        ]
+    return channels
+
+
+# Default channel list. The admin panel can overwrite it in the database.
+CHANNELS = _parse_channels()
+
 
 def _flag(name: str, default: bool) -> bool:
     raw = os.getenv(name, "").strip().lower()
@@ -42,7 +107,7 @@ WEB_HOST = os.getenv("WEB_HOST", "0.0.0.0").strip() or "0.0.0.0"
 WEB_PORT = int(os.getenv("WEB_PORT", "3000") or 3000)
 
 # Telegram signs initData with the bot token; anything older is refused.
-INIT_DATA_MAX_AGE = max(300, int(os.getenv("INIT_DATA_MAX_AGE", str(24 * 3600)) or 86400))
+INIT_DATA_MAX_AGE = max(60, int(os.getenv("INIT_DATA_MAX_AGE", "300") or 300))
 
 # Hosts allowed to serve the API (comma separated). Empty disables the check.
 TRUSTED_HOSTS = [
@@ -99,6 +164,13 @@ def deployment_problems() -> list[str]:
         problems.append("WEBAPP_URL باید با https شروع شود؛ تلگرام آدرس http را باز نمی‌کند.")
     if not ADMIN_IDS:
         problems.append("ADMIN_IDS خالی است؛ هیچ‌کس به پنل مدیریت دسترسی ندارد.")
-    if not CHANNEL_ID:
-        problems.append("CHANNEL_ID تنظیم نشده؛ تایید عضویت ممکن نیست.")
+    if not CHANNELS:
+        problems.append(
+            "هیچ چنلی تنظیم نشده (CHANNELS_JSON یا CHANNEL_ID)؛ تایید عضویت ممکن نیست."
+        )
+    if not DATABASE_URL:
+        problems.append(
+            "DATABASE_URL (PostgreSQL) تنظیم نشده؛ ربات و وباپ دیتابیس مشترک ندارند "
+            "(بدون آن فقط SQLite محلی برای توسعه استفاده میشود)."
+        )
     return problems
